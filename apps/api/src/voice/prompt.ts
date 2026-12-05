@@ -1,6 +1,22 @@
 import type { Agent, Call, CampaignContact, Workspace } from '@prisma/client';
 import { languageLabel } from '@pv/shared';
-import { describe, isValidTimeZone } from './time';
+import { describe, isValidTimeZone, utcToZoned } from './time';
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * Today and the next week as calendar dates, with the year. The calendar tools
+ * take YYYY-MM-DD; told only "Saturday, December 5", a model fills in the year
+ * from its training data and asks about a day long past.
+ */
+export function calendarDates(tz: string, now = new Date()): string {
+  const days = Array.from({ length: 8 }, (_, i) => {
+    const z = utcToZoned(new Date(now.getTime() + i * 86_400_000), tz);
+    const name = WEEKDAYS[z.weekday]!;
+    return `${i === 0 ? 'today' : i === 1 ? 'tomorrow' : name} = ${z.date}${i < 2 ? ` (${name})` : ''}`;
+  });
+  return `Calendar dates in the booking calendar's time zone (${tz}); pass these exact YYYY-MM-DD values to the calendar tools: ${days.join(', ')}.`;
+}
 
 /**
  * Replaces {{name}}, {{company}} and any CSV column {{field}} with the contact's values. Single braces ({name}) work too, since
@@ -85,6 +101,8 @@ export function buildInstructions(input: {
   toolNames: string[];
   /** The call is being recorded (the workspace's plan records calls). */
   recorded?: boolean;
+  /** The booking calendar's time zone (it can differ from the agent's). */
+  calendarTimezone?: string;
 }): { instructions: string; greeting: string; opening: string; kind: CallKind } {
   const { agent, workspace, call, contact, previous } = input;
   const kind: CallKind =
@@ -169,7 +187,13 @@ export function buildInstructions(input: {
       [
         thisCall,
         `You represent ${workspace.name}.`,
-        `It is now ${describe(new Date(), tz)} (${tz}).`,
+        `It is now ${describe(new Date(), tz)}, ${utcToZoned(new Date(), tz).date.slice(0, 4)} (${tz}).`,
+        input.toolNames.includes('check_availability') &&
+          calendarDates(
+            input.calendarTimezone && isValidTimeZone(input.calendarTimezone)
+              ? input.calendarTimezone
+              : tz,
+          ),
         greeting &&
           `You have already ${kind === 'outbound' ? 'opened' : 'answered'} the call by saying: "${greeting}"`,
         ...(kind === 'outbound' ? [] : details),
@@ -200,7 +224,9 @@ export function buildInstructions(input: {
       `## Actions\n` +
         [
           input.toolNames.includes('check_availability') &&
-            '- Before suggesting meeting times, call check_availability. Offer at most two or three options. Book with book_appointment once they agree, then confirm the day and time back to them.',
+            '- You can see the business calendar through your tools. Before suggesting meeting times, or whenever they ask when you are free, call check_availability (never guess or say you cannot see the calendar). Offer at most two or three options. Book with book_appointment once they agree, then confirm the day and time back to them.',
+          input.toolNames.includes('find_my_appointments') &&
+            '- If they ask about an appointment they already have, call find_my_appointments before answering; use it before rescheduling or cancelling too.',
           input.toolNames.includes('send_email') &&
             '- If they want something by email, offer to send it, ask for their email address, spell it back letter by letter and wait for a clear yes, then call send_email. Send links and long details instead of reading them out.',
           input.toolNames.includes('send_whatsapp') &&

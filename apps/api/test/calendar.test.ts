@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_WORKING_HOURS } from '@pv/shared';
-import { addDays, fitsRules, slotsForDay, type SlotRules } from '../src/services/calendar';
+import {
+  addDays,
+  fitsRules,
+  samePhone,
+  slotsForDay,
+  type SlotRules,
+} from '../src/services/calendar';
+import { calendarDates } from '../src/voice/prompt';
 import { zonedToUtc } from '../src/voice/time';
 import { toolsForAgent } from '../src/voice/tools';
 
@@ -97,5 +104,24 @@ describe('calendar tools for agents', () => {
         'cancel_appointment',
       ]),
     );
+  });
+});
+
+describe('agent calendar context', () => {
+  it('matches a caller to bookings typed in another format', () => {
+    expect(samePhone('+447700900123', '07700 900123')).toBe(true);
+    expect(samePhone('+1 (415) 555-0123', '4155550123')).toBe(true);
+    expect(samePhone('+447700900123', '+447700900124')).toBe(false);
+    expect(samePhone('', '+447700900123')).toBe(false);
+  });
+
+  it('gives the agent full dates with the year in the calendar time zone', () => {
+    // 23:30 UTC on Sat 5 Dec 2026 is already Sunday 6 Dec in Kolkata.
+    const now = new Date('2026-12-05T23:30:00Z');
+    const text = calendarDates('Asia/Kolkata', now);
+    expect(text).toContain('today = 2026-12-06 (Sunday)');
+    expect(text).toContain('tomorrow = 2026-12-07 (Monday)');
+    expect(text).toContain('Sunday = 2026-12-13');
+    expect(calendarDates('America/New_York', now)).toContain('today = 2026-12-05 (Saturday)');
   });
 });

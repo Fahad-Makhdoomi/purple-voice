@@ -19,8 +19,10 @@ import { findApiKey } from '../services/ai-keys';
 import { aiSettingsForAgent } from '../services/ai-settings';
 import { applyCallStatus, isTerminal, saveTranscript } from '../services/calls';
 import {
+  addDays,
   availableSlots,
   bookAppointment,
+  getCalendarConfig,
   cancelAppointment,
   rescheduleAppointment,
   upcomingForPhone,
@@ -243,6 +245,9 @@ export class CallSession {
       previous: await this.previousCall(agent),
       toolNames: tools.map((t) => t.name),
       recorded: !!this.recorder,
+      calendarTimezone: tools.some((t) => t.name === 'check_availability')
+        ? (await getCalendarConfig(this.call.workspaceId)).timezone
+        : undefined,
     });
     const callbacks = {
       onAudio: (payload: string) => {
@@ -557,22 +562,36 @@ export class CallSession {
   }
 
   private async availability(agent: Agent, date: string, days: number): Promise<string> {
-    const { timezone, durationMin, slots } = await availableSlots(this.call.workspaceId, {
-      date,
-      days,
+    const query = {
       durationMin: agent.appointmentDurationMin,
       limit: 8,
       legacyIntegrationId: agent.calendarIntegrationId,
-    });
-    if (!slots.length)
-      return days > 1
-        ? `No open slots in the ${days} days from ${date}. Offer to look further ahead or take their details.`
-        : `No open slots on ${date}. Offer another day.`;
+      fromToday: true,
+    };
+    const first = await availableSlots(this.call.workspaceId, { ...query, date, days });
+    const { timezone, durationMin, today, start } = first;
+    const notes = [`Today is ${today} (${timezone}).`];
+    if (start !== date) notes.push(`${date} is in the past, so this starts from today.`);
+
+    let slots = first.slots;
+    if (!slots.length) {
+      // Nothing that day: look at the next two weeks so the agent has something to offer.
+      const next = addDays(start, days, timezone);
+      const ahead = await availableSlots(this.call.workspaceId, { ...query, date: next, days: 14 });
+      if (!ahead.slots.length)
+        return `${notes.join(' ')} No open slots from ${start} for the next ${days + 14} days. Apologise, and offer to take their details so the team can call back.`;
+      notes.push(
+        days > 1
+          ? `Nothing open in the ${days} days from ${start}; the next open slots are below.`
+          : `Nothing open on ${start}; the next open slots are below.`,
+      );
+      slots = ahead.slots;
+    }
     const list = slots.map((t) => {
       const z = utcToZoned(t, timezone);
       return `${z.date}T${z.time} (${describe(t, timezone)})`;
     });
-    return `Open ${durationMin}-minute slots (${timezone}): ${list.join('; ')}. Use the YYYY-MM-DDTHH:mm value when booking.`;
+    return `${notes.join(' ')} Open ${durationMin}-minute slots (${timezone}): ${list.join('; ')}. Use the YYYY-MM-DDTHH:mm value when booking.`;
   }
 
   private async book(

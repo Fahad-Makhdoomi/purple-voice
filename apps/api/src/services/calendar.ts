@@ -147,6 +147,25 @@ export async function googleFor(
   });
 }
 
+/**
+ * Google calendar whose busy time must block slots. A workspace that connected
+ * Google but never turned on sync (or linked it on the agent) still expects
+ * its meetings there to keep callers out of them, so reading falls back to the
+ * workspace's connected Google Calendar. Writing (pushing bookings) does not.
+ */
+export async function googleForBusy(
+  workspaceId: string,
+  config: CalendarConfig,
+  legacyIntegrationId?: string | null,
+): Promise<Integration | null> {
+  return (
+    (await googleFor(workspaceId, config, legacyIntegrationId)) ??
+    prisma.integration.findFirst({
+      where: { workspaceId, type: 'GOOGLE_CALENDAR', secretsEnc: { not: null } },
+    })
+  );
+}
+
 export async function busyBetween(
   workspaceId: string,
   from: Date,
@@ -187,6 +206,8 @@ export interface SlotQuery {
   durationMin?: number;
   limit?: number;
   legacyIntegrationId?: string | null;
+  /** Treat a date before today as today (for agents, whose date guesses can be off). */
+  fromToday?: boolean;
 }
 
 export async function availableSlots(workspaceId: string, q: SlotQuery) {
@@ -196,17 +217,27 @@ export async function availableSlots(workspaceId: string, q: SlotQuery) {
     durationMin: q.durationMin ?? config.defaultDurationMin,
   };
   const days = Math.min(Math.max(q.days ?? 1, 1), 14);
-  const from = zonedToUtc(q.date, '00:00', config.timezone);
-  const to = zonedToUtc(addDays(q.date, days, config.timezone), '00:00', config.timezone);
-  const google = await googleFor(workspaceId, config, q.legacyIntegrationId);
+  const today = utcToZoned(new Date(), config.timezone).date;
+  // A past day has no slots; agents asking about one (a wrong year, say) look from today instead.
+  const start = q.fromToday && q.date < today ? today : q.date;
+  const from = zonedToUtc(start, '00:00', config.timezone);
+  const to = zonedToUtc(addDays(start, days, config.timezone), '00:00', config.timezone);
+  const google = await googleForBusy(workspaceId, config, q.legacyIntegrationId);
   const busy = await busyBetween(workspaceId, from, to, google);
   const limit = q.limit ?? 200;
   const slots: Date[] = [];
   for (let i = 0; i < days && slots.length < limit; i++) {
-    const day = addDays(q.date, i, config.timezone);
+    const day = addDays(start, i, config.timezone);
     slots.push(...slotsForDay(day, rules, busy).slice(0, limit - slots.length));
   }
-  return { timezone: config.timezone, durationMin: rules.durationMin, slots };
+  return {
+    timezone: config.timezone,
+    durationMin: rules.durationMin,
+    slots,
+    today,
+    start,
+    workingHours: config.workingHours,
+  };
 }
 
 // ── Booking ─────────────────────────────────────────────────────────────────
@@ -319,7 +350,7 @@ export async function bookAppointment(workspaceId: string, input: BookingInput) 
       workspaceId,
       new Date(startsAt.getTime() - DAY),
       new Date(endsAt.getTime() + DAY),
-      google,
+      await googleForBusy(workspaceId, config, input.legacyIntegrationId),
     );
     const fit = fitsRules(startsAt, duration, { ...config, durationMin: duration }, busy);
     if (!fit.ok) throw badRequest(fit.reason);
@@ -375,7 +406,7 @@ export async function rescheduleAppointment(
         workspaceId,
         new Date(startsAt.getTime() - DAY),
         new Date(endsAt.getTime() + DAY),
-        google,
+        google ?? (await googleForBusy(workspaceId, config, null)),
       )
     ).filter(
       // Our own current slot must not block moving by a few minutes.
@@ -445,14 +476,27 @@ export async function syncChange(
   }
 }
 
+/**
+ * Whether two phone numbers are the same line, whatever the formatting: staff
+ * type "07700 900123" or "(415) 555-0123" while the carrier sends +447700900123.
+ * Compares the last nine digits (the national number without trunk prefix).
+ */
+export function samePhone(a: string, b: string): boolean {
+  const da = a.replace(/\D/g, '');
+  const db = b.replace(/\D/g, '');
+  if (da.length < 7 || db.length < 7) return da.length > 0 && da === db;
+  return da.slice(-9) === db.slice(-9);
+}
+
 /** A caller's own upcoming appointments, matched by the number they are calling from. */
 export async function upcomingForPhone(workspaceId: string, phone: string) {
-  if (!phone) return [];
-  return prisma.appointment.findMany({
-    where: { workspaceId, contactPhone: phone, status: 'SCHEDULED', startsAt: { gt: new Date() } },
+  if (!phone.replace(/\D/g, '')) return [];
+  const upcoming = await prisma.appointment.findMany({
+    where: { workspaceId, status: 'SCHEDULED', startsAt: { gt: new Date() } },
     orderBy: { startsAt: 'asc' },
-    take: 5,
+    take: 2000,
   });
+  return upcoming.filter((a) => samePhone(a.contactPhone, phone)).slice(0, 5);
 }
 
 // ── Google sync ─────────────────────────────────────────────────────────────
