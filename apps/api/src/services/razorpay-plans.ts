@@ -1,4 +1,4 @@
-import type { Plan } from '@prisma/client';
+import type { Payment, Plan } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { logger } from '../lib/logger';
 import { HttpError } from '../lib/http-error';
@@ -45,6 +45,32 @@ export function inrPaiseFor(
   if (!plan.priceMonthlyCents) return null;
   const rupees = (plan.priceMonthlyCents / 100) * rate;
   return Math.max(10, Math.round(rupees / 10) * 10) * 100;
+}
+
+/**
+ * Total of payments in US cents. `amountCents` is in the payment's own minor
+ * unit, so rupee payments (paise) are converted at `usdInrRate` (INR per USD).
+ * Payments in any other currency can't be converted: they are left out of the
+ * total and their currencies returned, so the caller can report them.
+ */
+export function sumPaymentsUsdCents(
+  payments: Array<Pick<Payment, 'amountCents' | 'currency'>>,
+  usdInrRate: number,
+): { cents: number; unconverted: string[] } {
+  let usdCents = 0;
+  let inrPaise = 0;
+  const unconverted = new Set<string>();
+  for (const p of payments) {
+    const currency = p.currency.toLowerCase();
+    if (currency === 'usd') usdCents += p.amountCents;
+    else if (currency === 'inr') inrPaise += p.amountCents;
+    else unconverted.add(currency);
+  }
+  // Converted once per total, so rounding doesn't add up across payments.
+  return {
+    cents: usdCents + Math.round(inrPaise / usdInrRate),
+    unconverted: [...unconverted],
+  };
 }
 
 /** INR prices to show next to the dollar prices on the billing page. */

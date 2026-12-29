@@ -21,12 +21,14 @@ import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { audit } from '../lib/audit';
 import { encrypt, last4 } from '../lib/crypto';
+import { logger } from '../lib/logger';
 import { badRequest, conflict, notFound } from '../lib/http-error';
 import { hashPassword } from '../lib/password';
 import { mrrCents } from '../services/subscriptions';
 import { getSetting, setSetting } from '../services/settings';
 import { revalidate } from '../services/revalidate';
 import { verifyApiKey } from '../services/ai-keys';
+import { sumPaymentsUsdCents, usdToInrRate } from '../services/razorpay-plans';
 import { paymentGatewayViews, saveGateway } from '../services/payment-gateways';
 import {
   clearEmailSettings,
@@ -75,6 +77,7 @@ superRouter.get('/insights', async (_req, res) => {
     everSubscribed,
     usage,
     topUsage,
+    usdInrRate,
   ] = await Promise.all([
     prisma.subscription.findMany({ where: { workspace: customers }, include: { plan: true } }),
     prisma.subscriptionEvent.findMany({
@@ -103,6 +106,7 @@ superRouter.get('/insights', async (_req, res) => {
       take: 5,
       include: { workspace: { select: { id: true, name: true } } },
     }),
+    usdToInrRate(),
   ]);
 
   const paying = subs.filter((s) => mrrCents(s) > 0);
@@ -144,12 +148,16 @@ superRouter.get('/insights', async (_req, res) => {
       cancellations: rows.filter((e) => e.type === 'CANCELED').length,
     };
   });
-  const revenue = months.map((month) => ({
-    month,
-    cents: payments
-      .filter((p) => p.paidAt && monthKey(p.paidAt) === month)
-      .reduce((n, p) => n + p.amountCents, 0),
-  }));
+  // Charted in USD; Razorpay payments are in rupees.
+  const revenue = months.map((month) => {
+    const { cents, unconverted } = sumPaymentsUsdCents(
+      payments.filter((p) => p.paidAt && monthKey(p.paidAt) === month),
+      usdInrRate,
+    );
+    if (unconverted.length)
+      logger.warn({ month, currencies: unconverted }, 'Payments left out of the revenue chart');
+    return { month, cents };
+  });
 
   res.json({
     kpis: {
