@@ -119,19 +119,24 @@ export async function planCodeForGatewayId(gateway: PaymentGateway, id: string) 
   return plans.find((p) => planIdFor(gateway, p) === id)?.code;
 }
 
+/** Gateways that are set up and switched on. */
+export async function enabledGateways(): Promise<PaymentGateway[]> {
+  const rows = await prisma.paymentGatewayConfig.findMany();
+  return PAYMENT_GATEWAYS.filter((g) => {
+    const row = rows.find((r) => r.gateway === g);
+    return row ? row.enabled : g === 'STRIPE' && !!env.STRIPE_SECRET_KEY;
+  });
+}
+
 /** Ways to pay a subscriber is offered: enabled gateways with at least one self-serve plan priced. */
 export async function checkoutOptions(): Promise<CheckoutOption[]> {
-  const [rows, plans] = await Promise.all([
-    prisma.paymentGatewayConfig.findMany(),
+  const [enabled, plans] = await Promise.all([
+    enabledGateways(),
     prisma.plan.findMany({
       where: { active: true, selfServe: true },
       orderBy: { sortOrder: 'asc' },
     }),
   ]);
-  const enabled = PAYMENT_GATEWAYS.filter((g) => {
-    const row = rows.find((r) => r.gateway === g);
-    return row ? row.enabled : g === 'STRIPE' && !!env.STRIPE_SECRET_KEY;
-  });
   return enabled
     .map((gateway) => ({
       gateway,
@@ -142,12 +147,9 @@ export async function checkoutOptions(): Promise<CheckoutOption[]> {
     .filter((o) => o.planCodes.length > 0);
 }
 
-/** True when any gateway is switched on, priced or not (disables the dev billing bypass). */
-export async function anyGatewayEnabled(): Promise<boolean> {
-  if (await prisma.paymentGatewayConfig.count({ where: { enabled: true } })) return true;
-  if (!env.STRIPE_SECRET_KEY) return false;
-  // A saved-but-disabled Stripe row switches the env keys off too.
-  return !(await prisma.paymentGatewayConfig.findUnique({ where: { gateway: 'STRIPE' } }));
+/** Local development only, with no gateway switched on: payments succeed without charging. */
+export async function devBillingBypass(): Promise<boolean> {
+  return !env.isProd && env.BILLING_DEV_BYPASS && !(await enabledGateways()).length;
 }
 
 // ── Super admin view and saving ─────────────────────────────────────────────
@@ -161,6 +163,7 @@ export const WEBHOOK_PATHS: Record<PaymentGateway, string> = {
 export const WEBHOOK_EVENTS: Record<PaymentGateway, string[]> = {
   STRIPE: [
     'checkout.session.completed',
+    'checkout.session.async_payment_succeeded',
     'customer.subscription.created',
     'customer.subscription.updated',
     'customer.subscription.deleted',
@@ -177,6 +180,7 @@ export const WEBHOOK_EVENTS: Record<PaymentGateway, string[]> = {
     'subscription.paused',
     'subscription.resumed',
     'subscription.updated',
+    'order.paid',
   ],
   PAYPAL: [
     'BILLING.SUBSCRIPTION.ACTIVATED',
@@ -187,6 +191,8 @@ export const WEBHOOK_EVENTS: Record<PaymentGateway, string[]> = {
     'BILLING.SUBSCRIPTION.EXPIRED',
     'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
     'PAYMENT.SALE.COMPLETED',
+    'CHECKOUT.ORDER.APPROVED',
+    'PAYMENT.CAPTURE.COMPLETED',
   ],
 };
 

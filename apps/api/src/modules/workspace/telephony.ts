@@ -8,13 +8,19 @@ import {
 import { prisma } from '../../lib/prisma';
 import { encryptJson } from '../../lib/crypto';
 import { audit } from '../../lib/audit';
-import { HttpError, badRequest, conflict, notFound } from '../../lib/http-error';
+import { badRequest, conflict, notFound } from '../../lib/http-error';
 import { signedCallbackUrl } from '../../lib/signed-url';
 import { wsId } from '../../middleware/workspace';
 import { entitlementsFor, requireActiveSubscription } from '../../middleware/entitlements';
 import { assertWithinLimit } from '../../services/entitlements';
-import { adapterForAccount, createAdapter, TelephonyError } from '../../telephony';
-import { inboundStreamUrl } from '../../telephony/stream-urls';
+import {
+  asHttp,
+  assertNotConnectedElsewhere,
+  configureRouting,
+  numberInboundSetup,
+} from '../../services/phone-numbers';
+import { numberSlotsUsed } from '../../services/number-requests';
+import { adapterForAccount, createAdapter } from '../../telephony';
 import type { TelephonyAccountInput } from '@pv/shared';
 import type { TelephonyProvider } from '@prisma/client';
 
@@ -48,32 +54,6 @@ async function assertNumberFree(
       `${number.e164} already answers calls for ${current.name}, which is active. Set this number to "Nobody" first, or pause ${current.name}.`,
     );
   }
-}
-
-/**
- * The carrier sends a number's calls to one webhook, so a number can only be
- * connected once across the whole platform: connecting it again elsewhere
- * would quietly take inbound calls away from the first workspace.
- */
-async function assertNotConnectedElsewhere(workspaceId: string, e164: string) {
-  const elsewhere = await prisma.phoneNumber.findFirst({
-    // Only a working connection counts: a number someone added but couldn't
-    // route (not on their carrier account) mustn't lock out its real owner.
-    where: { e164, NOT: { workspaceId }, routingConfigured: true },
-    select: { id: true },
-  });
-  if (elsewhere) {
-    throw conflict(
-      `${e164} is already connected to another Purple Voice account. Disconnect it there first, or contact support.`,
-    );
-  }
-}
-
-function asHttp(err: unknown): never {
-  if (err instanceof TelephonyError) {
-    throw new HttpError(err.status === 501 ? 501 : 400, err.message, 'telephony_error');
-  }
-  throw err;
 }
 
 /** The non-secret id shown for an account, so the subscriber can tell accounts apart. */
@@ -115,11 +95,6 @@ function accountInboundSetup(account: { id: string; provider: TelephonyProvider 
       url: signedCallbackUrl(account.provider, 'status', 'accountId', account.id),
     },
   ];
-}
-
-function numberInboundSetup(number: { id: string }, provider: TelephonyProvider) {
-  if (provider !== 'EXOTEL') return null;
-  return [{ label: 'Voicebot applet URL', url: inboundStreamUrl(provider, number.id) }];
 }
 
 // ── Accounts ────────────────────────────────────────────────────────────────
@@ -170,6 +145,15 @@ telephonyRouter.post('/accounts', requireActiveSubscription, async (req, res) =>
 });
 
 telephonyRouter.delete('/accounts/:id', async (req, res) => {
+  // The platform's own account carries numbers issued to customers: removing it
+  // would take their lines away.
+  const issued = await prisma.phoneNumber.count({
+    where: { telephonyAccountId: req.params.id, NOT: { workspaceId: wsId(req) } },
+  });
+  if (issued)
+    throw conflict(
+      `${issued} number${issued === 1 ? '' : 's'} issued to customers use${issued === 1 ? 's' : ''} this carrier account, so it can't be removed.`,
+    );
   const result = await prisma.telephonyAccount.deleteMany({
     where: { id: req.params.id, workspaceId: wsId(req) },
   });
@@ -208,74 +192,32 @@ telephonyRouter.get('/numbers', async (req, res) => {
     },
   });
   res.json({
-    numbers: numbers.map((n) => ({
-      ...n,
-      inboundSetup: numberInboundSetup(n, n.telephonyAccount.provider),
-    })),
+    numbers: numbers.map((n) => {
+      // The carrier behind a number we issued is ours: its account name, setup
+      // URLs and error details are for staff.
+      const hide = n.managed && !req.actingAsStaff;
+      return {
+        ...n,
+        telephonyAccount: hide
+          ? { provider: n.telephonyAccount.provider, label: null }
+          : n.telephonyAccount,
+        routingError:
+          hide && n.routingError
+            ? 'Our team is finishing the setup of this number.'
+            : n.routingError,
+        inboundSetup: hide ? null : numberInboundSetup(n, n.telephonyAccount.provider),
+      };
+    }),
   });
 });
-
-async function configureRouting(numberId: string) {
-  const number = await prisma.phoneNumber.findUniqueOrThrow({
-    where: { id: numberId },
-    include: { telephonyAccount: true },
-  });
-  const adapter = adapterForAccount(number.telephonyAccount);
-  try {
-    const result = await adapter.configureInbound({
-      e164: number.e164,
-      providerNumberId: number.providerNumberId,
-      numberId: number.id,
-      inboundUrl: signedCallbackUrl(
-        number.telephonyAccount.provider,
-        'inbound',
-        'numberId',
-        number.id,
-      ),
-      statusUrl: signedCallbackUrl(
-        number.telephonyAccount.provider,
-        'status',
-        'numberId',
-        number.id,
-      ),
-      accountInboundUrl: signedCallbackUrl(
-        number.telephonyAccount.provider,
-        'inbound',
-        'accountId',
-        number.telephonyAccount.id,
-      ),
-      accountStatusUrl: signedCallbackUrl(
-        number.telephonyAccount.provider,
-        'status',
-        'accountId',
-        number.telephonyAccount.id,
-      ),
-      inboundStreamUrl: inboundStreamUrl(number.telephonyAccount.provider, number.id),
-      existingAppId: number.providerAppId,
-    });
-    await prisma.phoneNumber.update({
-      where: { id: number.id },
-      data: {
-        providerNumberId: result.providerNumberId ?? number.providerNumberId,
-        providerAppId: 'appId' in result && result.appId ? result.appId : number.providerAppId,
-        routingConfigured: adapter.mediaProtocol !== 'none',
-        routingError:
-          adapter.mediaProtocol === 'none' ? 'Provider call control not available yet' : null,
-      },
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Could not configure routing';
-    await prisma.phoneNumber.update({
-      where: { id: number.id },
-      data: { routingConfigured: false, routingError: message },
-    });
-  }
-}
 
 telephonyRouter.post('/numbers', requireActiveSubscription, async (req, res) => {
   const input = connectNumberSchema.parse(req.body);
   const workspaceId = wsId(req);
-  await assertWithinLimit(workspaceId, await entitlementsFor(req), 'phoneNumbers');
+  // A number we're about to issue them holds its place on the plan.
+  await assertWithinLimit(workspaceId, await entitlementsFor(req), 'phoneNumbers', {
+    current: await numberSlotsUsed(workspaceId),
+  });
 
   const account = await prisma.telephonyAccount.findFirst({
     where: { id: input.telephonyAccountId, workspaceId },
@@ -346,6 +288,12 @@ telephonyRouter.post('/numbers/:id/resync', requireActiveSubscription, async (re
 
 telephonyRouter.delete('/numbers/:id', async (req, res) => {
   const workspaceId = wsId(req);
+  const number = await prisma.phoneNumber.findFirst({ where: { id: req.params.id, workspaceId } });
+  if (!number) throw notFound('Phone number');
+  if (number.managed && req.user!.role !== 'SUPER_ADMIN')
+    throw badRequest(
+      'This number was issued by Purple Voice. Open a support ticket if you want to give it up.',
+    );
   const inUse = await prisma.campaign.count({
     where: {
       phoneNumberId: req.params.id,

@@ -17,7 +17,7 @@ import {
 } from '@/lib/format';
 
 interface Overview {
-  setup: Record<'subscription' | 'ai' | 'telephony' | 'number' | 'agent', boolean>;
+  setup: Record<'subscription' | 'ai' | 'number' | 'numberRequested' | 'agent', boolean>;
   kpis: { calls: number; avgDurationSec: number; appointments: number; conversionRate: number };
   series: Array<{ day: string; calls: number; minutes: number; answered: number }>;
   outcomes: Array<{ outcome: string; count: number }>;
@@ -42,14 +42,13 @@ interface Overview {
 
 /** `href: null` marks a step our team does (the AI voice): shown, but nothing to click. */
 const SETUP_STEPS: ReadonlyArray<{
-  key: keyof Overview['setup'];
+  key: Exclude<keyof Overview['setup'], 'numberRequested'>;
   label: string;
   href: string | null;
 }> = [
   { key: 'subscription', label: 'Choose a plan', href: '/dashboard/billing' },
   { key: 'ai', label: 'AI voice ready (set up by our team)', href: null },
-  { key: 'telephony', label: 'Connect a carrier', href: '/dashboard/numbers' },
-  { key: 'number', label: 'Add a phone number', href: '/dashboard/numbers' },
+  { key: 'number', label: 'Get a phone number', href: '/dashboard/numbers' },
   { key: 'agent', label: 'Build your agent', href: '/dashboard/agents/new' },
 ];
 
@@ -95,7 +94,7 @@ export default function OverviewPage() {
               {setupDone} of {SETUP_STEPS.length} done
             </span>
           </div>
-          <ol className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <ol className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {SETUP_STEPS.map((step, i) => {
               const done = data.setup[step.key];
               const content = (
@@ -110,6 +109,11 @@ export default function OverviewPage() {
                     {!step.href && !done && (
                       <span className="block text-xs font-normal text-muted">
                         Our team is on it
+                      </span>
+                    )}
+                    {step.key === 'number' && !done && data.setup.numberRequested && (
+                      <span className="block text-xs font-normal text-muted">
+                        Requested, see progress
                       </span>
                     )}
                   </span>

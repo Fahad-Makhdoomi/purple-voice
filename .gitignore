@@ -22,3 +22,7 @@ deploy/env/*.env
 
 # Uploaded media (served by nginx in production)
 storage/uploads/
+
+# Private files kept on local disk: call recordings and KYC documents (never served)
+storage/recordings/
+storage/kyc/

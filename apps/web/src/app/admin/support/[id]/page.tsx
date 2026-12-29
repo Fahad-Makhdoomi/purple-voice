@@ -7,6 +7,8 @@ import { useApi } from '@/lib/use-api';
 import { Loading, PageHeader, Section, useAction } from '@/components/ui';
 import { TicketThread, type ThreadMessage } from '@/components/dashboard/TicketThread';
 import { humanize } from '@/lib/format';
+import { isSuperAdmin } from '@pv/shared';
+import { useSession } from '@/lib/session';
 
 interface TicketDetail {
   ticket: {
@@ -16,6 +18,7 @@ interface TicketDetail {
     priority: string;
     assignee: { id: string; name: string } | null;
     workspace: { id: string; name: string };
+    numberRequest: { id: string; status: string } | null;
     messages: ThreadMessage[];
   };
 }
@@ -24,6 +27,7 @@ export default function AdminTicketPage() {
   const { id } = useParams<{ id: string }>();
   const { data, reload } = useApi<TicketDetail>(`/admin/tickets/${id}`);
   const staff = useApi<{ staff: Array<{ id: string; name: string }> }>('/admin/staff');
+  const { me } = useSession();
   const { busy, run } = useAction();
   if (!data) return <Loading />;
   const { ticket } = data;
@@ -80,6 +84,25 @@ export default function AdminTicketPage() {
         </Section>
       </div>
       <aside className="space-y-4 xl:pt-24">
+        {ticket.numberRequest && (
+          <Section title="Phone number request">
+            <p className="text-sm text-muted">
+              Status: <b className="text-ink">{humanize(ticket.numberRequest.status)}</b>
+            </p>
+            {me && isSuperAdmin(me.user.role) ? (
+              <Link
+                href={`/admin/number-requests/${ticket.numberRequest.id}`}
+                className="btn btn-primary btn-sm mt-3"
+              >
+                Open request
+              </Link>
+            ) : (
+              <p className="mt-2 text-sm text-muted">
+                A super admin reviews the documents and assigns the number.
+              </p>
+            )}
+          </Section>
+        )}
         <Section title="Ticket">
           <div className="space-y-4">
             <label className="block">

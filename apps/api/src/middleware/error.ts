@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { MulterError } from 'multer';
 import { ZodError } from 'zod';
 // Side effect: keeps zod 3's plainer built-in validation messages (see file).
 import '../lib/zod-messages';
@@ -51,6 +52,17 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
       });
       return;
     }
+  }
+
+  if (err instanceof MulterError) {
+    const tooLarge = err.code === 'LIMIT_FILE_SIZE';
+    res.status(tooLarge ? 413 : 400).json({
+      error: {
+        code: tooLarge ? 'too_large' : 'bad_request',
+        message: tooLarge ? 'That file is too large' : 'Those files could not be uploaded',
+      },
+    });
+    return;
   }
 
   const body = err as { type?: string; status?: number };

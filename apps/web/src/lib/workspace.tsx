@@ -4,7 +4,14 @@ import { createContext, useContext } from 'react';
 import type { Entitlements, FeatureKey, UsageSnapshot } from '@pv/shared';
 
 export interface WorkspaceContextValue {
-  workspace: { id: string; name: string; timezone: string; suspended: boolean };
+  workspace: {
+    id: string;
+    name: string;
+    timezone: string;
+    suspended: boolean;
+    /** Null until the setup wizard is finished. */
+    onboardedAt: string | null;
+  };
   entitlements: Entitlements;
   usage: UsageSnapshot;
   actingAsStaff: boolean;

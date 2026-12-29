@@ -41,7 +41,7 @@ export async function agentReadiness(
       ok: ai.ready,
       blocking: true,
     },
-    { key: 'number', label: 'Connect a phone number', ok: numbers > 0, blocking: false },
+    { key: 'number', label: 'Get a phone number', ok: numbers > 0, blocking: false },
   ];
   if (agent.appointmentBookingEnabled) {
     items.push({

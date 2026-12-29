@@ -13,6 +13,9 @@ import { supportRouter } from './support';
 import { dialerRouter } from './dialer';
 import { doNotCallRouter } from './do-not-call';
 import { crmRouter } from './crm';
+import { onboardingRouter } from './onboarding';
+import { kycRouter } from './kyc';
+import { numberRequestsRouter } from './number-requests';
 
 /**
  * The subscriber dashboard API: /api/app/*. Every route acts on one
@@ -35,3 +38,6 @@ workspaceRouter.use('/support', supportRouter);
 workspaceRouter.use('/dialer', dialerRouter);
 workspaceRouter.use('/do-not-call', doNotCallRouter);
 workspaceRouter.use('/crm', crmRouter);
+workspaceRouter.use('/onboarding', onboardingRouter);
+workspaceRouter.use('/kyc', kycRouter);
+workspaceRouter.use('/number-requests', numberRequestsRouter);

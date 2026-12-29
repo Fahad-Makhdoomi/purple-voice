@@ -18,6 +18,7 @@ import {
 import type { User } from '@prisma/client';
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
+import { deleteWorkspaceKycFiles, documentView } from '../services/kyc';
 import { deleteWorkspaceRecordings } from '../services/recordings';
 import { hashPassword, hasUsablePassword, verifyPassword } from '../lib/password';
 import { randomToken, sha256 } from '../lib/crypto';
@@ -484,6 +485,8 @@ authRouter.get('/me/export', authenticate, async (req, res) => {
     integrations,
     messages,
     tickets,
+    kyc,
+    numberRequests,
     sessions,
   ] = await Promise.all([
     wid
@@ -519,6 +522,12 @@ authRouter.get('/me/export', authenticate, async (req, res) => {
     }),
     prisma.callMessage.findMany(scope),
     prisma.ticket.findMany({ ...scope, include: { messages: true } }),
+    prisma.kycProfile.findFirst({
+      ...scope,
+      include: { documents: true },
+      omit: { reviewedById: true },
+    }),
+    prisma.numberRequest.findMany({ ...scope, omit: { openKey: true, closedById: true } }),
     prisma.session.findMany({
       where: { userId: user.id },
       select: { createdAt: true, expiresAt: true, revokedAt: true, userAgent: true, ip: true },
@@ -561,6 +570,9 @@ authRouter.get('/me/export', authenticate, async (req, res) => {
           integrations,
           messagesSentByAgents: messages,
           supportTickets: tickets,
+          // The files themselves can be downloaded on the Verification page.
+          verification: kyc && { ...kyc, documents: kyc.documents.map(documentView) },
+          phoneNumberRequests: numberRequests,
         },
         null,
         2,
@@ -600,14 +612,15 @@ authRouter.delete('/me', authenticate, async (req, res) => {
 
   await audit(req, 'privacy.account_deleted', { meta: { email: sha256(user.email) } });
   // Everything customer-owned cascades from the workspace, the user included;
-  // recordings live in storage, so they go first.
+  // recordings and KYC documents live in storage, so they go first.
   await deleteWorkspaceRecordings(workspaceId);
+  await deleteWorkspaceKycFiles(workspaceId);
   await prisma.workspace.delete({ where: { id: workspaceId } });
   clearSession(res);
   void sendMail({
     to: user.email,
     subject: 'Your Purple Voice account has been deleted',
-    text: `Hi ${user.name},\n\nAs you asked, your Purple Voice account and workspace have been deleted, with your agents, campaigns, contacts, call transcripts, recordings and settings. Nightly backups that still hold it are deleted within 14 days.\n\nIf you didn't ask for this, reply to this email straight away.`,
+    text: `Hi ${user.name},\n\nAs you asked, your Purple Voice account and workspace have been deleted, with your agents, campaigns, contacts, call transcripts, recordings, verification documents and settings. Nightly backups that still hold it are deleted within 14 days.\n\nIf you didn't ask for this, reply to this email straight away.`,
   });
   res.json({ ok: true });
 });

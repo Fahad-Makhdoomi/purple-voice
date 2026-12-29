@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import {
+  BadgeCheck,
   Bot,
   CalendarCheck,
   CalendarDays,
@@ -26,9 +27,14 @@ import { useSession } from '@/lib/session';
 import { TermsPrompt } from '@/components/account/PrivacySection';
 import { WorkspaceContext, type WorkspaceContextValue } from '@/lib/workspace';
 import { AppShell, type NavGroup } from './AppShell';
+import { SetupShell } from './SetupShell';
 import { Loading } from '@/components/ui';
 import { formatNumber } from '@/lib/format';
-import { FREE_TRIAL_DAYS } from '@pv/shared';
+import { FREE_TRIAL_DAYS, isSuperAdmin } from '@pv/shared';
+
+const SETUP = '/dashboard/setup';
+/** Open before the setup wizard is finished: paying for a plan, and asking for help. */
+const BEFORE_SETUP = [SETUP, '/dashboard/billing', '/dashboard/support'];
 
 export function DashboardFrame({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -49,7 +55,16 @@ export function DashboardFrame({ children }: { children: React.ReactNode }) {
     void load().catch(() => undefined);
   }, [me, acting, load, router]);
 
-  if (!me || !ctx) {
+  const needsSetup =
+    !!ctx &&
+    !ctx.actingAsStaff &&
+    !ctx.workspace.onboardedAt &&
+    !BEFORE_SETUP.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  useEffect(() => {
+    if (needsSetup) router.replace(SETUP);
+  }, [needsSetup, router]);
+
+  if (!me || !ctx || needsSetup) {
     return (
       <div className="min-h-screen bg-app-bg">
         <Loading />
@@ -57,7 +72,20 @@ export function DashboardFrame({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (pathname === SETUP) {
+    return (
+      <WorkspaceContext.Provider value={{ ...ctx, reload: load }}>
+        <SetupShell>
+          {children}
+          {!acting && <TermsPrompt />}
+        </SetupShell>
+      </WorkspaceContext.Provider>
+    );
+  }
+
   const pro = ctx.entitlements.features;
+  // Identity documents: staff helping a customer need to be super admins to see them.
+  const seesKyc = !ctx.actingAsStaff || isSuperAdmin(me.user.role);
   const groups: NavGroup[] = [
     {
       items: [
@@ -80,6 +108,9 @@ export function DashboardFrame({ children }: { children: React.ReactNode }) {
       label: 'Setup',
       items: [
         { href: '/dashboard/numbers', label: 'Phone numbers', icon: Phone },
+        ...(seesKyc && !acting?.internal
+          ? [{ href: '/dashboard/verification', label: 'Verification', icon: BadgeCheck }]
+          : []),
         { href: '/dashboard/integrations', label: 'Integrations', icon: Plug },
         {
           href: '/dashboard/insights',
@@ -177,6 +208,13 @@ export function DashboardFrame({ children }: { children: React.ReactNode }) {
         </span>
         <Link href="/dashboard/billing" className="btn btn-primary btn-sm">
           See plans
+        </Link>
+      </div>
+    ) : !ctx.actingAsStaff && !ctx.workspace.onboardedAt ? (
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-brand-100 px-4 py-2.5 text-sm sm:px-8 lg:rounded-t-xl">
+        <span className="font-medium text-brand-900">Your workspace isn&apos;t set up yet.</span>
+        <Link href={SETUP} className="btn btn-primary btn-sm">
+          Continue setup
         </Link>
       </div>
     ) : trialDaysLeft !== null && pathname !== '/dashboard/billing' ? (

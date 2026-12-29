@@ -20,7 +20,7 @@ callsRouter.get('/context', async (req, res) => {
   const [workspace, entitlements] = await Promise.all([
     prisma.workspace.findUniqueOrThrow({
       where: { id: workspaceId },
-      select: { id: true, name: true, timezone: true, suspended: true },
+      select: { id: true, name: true, timezone: true, suspended: true, onboardedAt: true },
     }),
     getEntitlements(workspaceId),
   ]);
@@ -40,23 +40,24 @@ callsRouter.get('/overview', async (req, res) => {
   since.setUTCHours(0, 0, 0, 0);
 
   const entitlements = await getEntitlements(workspaceId);
-  const [usage, telephony, ai, recentCalls, upcoming, daily, outcomes, totals] = await Promise.all([
-    getUsage(workspaceId, entitlements),
-    prisma.telephonyAccount.count({ where: { workspaceId } }),
-    getAiStatus(workspaceId),
-    prisma.call.findMany({
-      where: { workspaceId },
-      orderBy: { createdAt: 'desc' },
-      take: 6,
-      include: { agent: { select: { name: true } } },
-      omit: { recordingUrl: true },
-    }),
-    prisma.appointment.findMany({
-      where: { workspaceId, startsAt: { gte: new Date() }, status: 'SCHEDULED' },
-      orderBy: { startsAt: 'asc' },
-      take: 5,
-    }),
-    prisma.$queryRaw<Array<{ day: Date; calls: bigint; minutes: bigint; answered: bigint }>>`
+  const [usage, openRequests, ai, recentCalls, upcoming, daily, outcomes, totals] =
+    await Promise.all([
+      getUsage(workspaceId, entitlements),
+      prisma.numberRequest.count({ where: { workspaceId, status: 'OPEN' } }),
+      getAiStatus(workspaceId),
+      prisma.call.findMany({
+        where: { workspaceId },
+        orderBy: { createdAt: 'desc' },
+        take: 6,
+        include: { agent: { select: { name: true } } },
+        omit: { recordingUrl: true },
+      }),
+      prisma.appointment.findMany({
+        where: { workspaceId, startsAt: { gte: new Date() }, status: 'SCHEDULED' },
+        orderBy: { startsAt: 'asc' },
+        take: 5,
+      }),
+      prisma.$queryRaw<Array<{ day: Date; calls: bigint; minutes: bigint; answered: bigint }>>`
       SELECT date_trunc('day', "createdAt") AS day,
              count(*) AS calls,
              coalesce(sum("billedMinutes"), 0) AS minutes,
@@ -64,17 +65,17 @@ callsRouter.get('/overview', async (req, res) => {
       FROM "Call"
       WHERE "workspaceId" = ${workspaceId} AND "createdAt" >= ${since}
       GROUP BY 1 ORDER BY 1`,
-    prisma.call.groupBy({
-      by: ['outcome'],
-      where: { workspaceId, createdAt: { gte: since }, outcome: { not: null } },
-      _count: { _all: true },
-    }),
-    prisma.call.aggregate({
-      where: { workspaceId, createdAt: { gte: since } },
-      _count: { _all: true },
-      _avg: { durationSec: true },
-    }),
-  ]);
+      prisma.call.groupBy({
+        by: ['outcome'],
+        where: { workspaceId, createdAt: { gte: since }, outcome: { not: null } },
+        _count: { _all: true },
+      }),
+      prisma.call.aggregate({
+        where: { workspaceId, createdAt: { gte: since } },
+        _count: { _all: true },
+        _avg: { durationSec: true },
+      }),
+    ]);
 
   const series = Array.from({ length: 14 }, (_, i) => {
     const day = new Date(since.getTime() + i * 24 * 60 * 60 * 1000);
@@ -97,8 +98,9 @@ callsRouter.get('/overview', async (req, res) => {
       subscription: entitlements.active,
       // Staff set up the AI layer; the subscriber only learns whether it's ready.
       ai: ai.ready,
-      telephony: telephony > 0,
       number: usage.phoneNumbers > 0,
+      /** Asked us for a number and is still waiting for it. */
+      numberRequested: openRequests > 0,
       agent: usage.agents > 0,
     },
     kpis: {

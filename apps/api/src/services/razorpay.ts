@@ -54,9 +54,20 @@ export interface RazorpayPayment {
   created_at: number;
 }
 
+/** A one-time payment. `paid` once a payment on it is captured. */
+export interface RazorpayOrder {
+  id: string;
+  amount: number;
+  currency: string;
+  /** created | attempted | paid */
+  status: string;
+  notes?: Record<string, string> | [];
+}
+
 export interface RazorpayWebhook {
   event: string;
   payload: {
+    order?: { entity: RazorpayOrder };
     subscription?: { entity: RazorpaySubscription };
     payment?: { entity: RazorpayPayment };
   };
@@ -141,6 +152,44 @@ export async function createRazorpaySubscription(input: {
 
 export async function fetchRazorpaySubscription(id: string) {
   return razorpay<RazorpaySubscription>('GET', `/subscriptions/${encodeURIComponent(id)}`);
+}
+
+/** An order the customer pays once in Standard Checkout; the payment is captured by itself. */
+export async function createRazorpayOrder(input: {
+  amountPaise: number;
+  /** Up to 40 characters. */
+  receipt: string;
+  notes: Record<string, string>;
+}) {
+  return razorpay<RazorpayOrder>('POST', '/orders', {
+    amount: input.amountPaise,
+    currency: 'INR',
+    receipt: input.receipt.slice(0, 40),
+    notes: input.notes,
+    // Captures by itself whatever the account's default is; without this an
+    // authorised payment could be left to lapse.
+    payment: {
+      capture: 'automatic',
+      capture_options: {
+        automatic_expiry_period: 720,
+        manual_expiry_period: 7200,
+        refund_speed: 'normal',
+      },
+    },
+  });
+}
+
+export async function fetchRazorpayOrder(id: string) {
+  return razorpay<RazorpayOrder>('GET', `/orders/${encodeURIComponent(id)}`);
+}
+
+/** The payment that settled an order, if one did. */
+export async function capturedRazorpayPayment(orderId: string): Promise<RazorpayPayment | null> {
+  const { items } = await razorpay<{ items: RazorpayPayment[] }>(
+    'GET',
+    `/orders/${encodeURIComponent(orderId)}/payments`,
+  );
+  return items.find((p) => p.status === 'captured') ?? null;
 }
 
 /** At cycle end the customer keeps what they paid for; otherwise it ends now. */

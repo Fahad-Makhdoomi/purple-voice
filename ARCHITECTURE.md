@@ -265,6 +265,26 @@ Errors are always `{ error: { code, message, details? } }`. Codes the UI relies 
    already connected in another workspace can't be connected again (the carrier has
    one webhook per number, so the second would silently take the first's calls).
 
+### Numbers issued by the platform
+Customers without a carrier account request a number instead (`NumberRequest`). The request
+opens a support ticket and moves through stages worked out in one place
+(`numberRequestStage` in `packages/shared/src/onboarding.ts`): KYC sent, fee paid, KYC
+approved, assigned. A super admin assigns a number from a carrier account in the platform's
+own workspace: the customer's `PhoneNumber` points at that `TelephonyAccount` with
+`managed: true`, so calls use our credentials while the customer never sees them and can't
+remove the number. `openKey` is unique, so a workspace has at most one open request, and an
+open request holds a place in the plan's number limit.
+
+The one-time fee (`services/number-fee.ts`) goes through any enabled gateway. The page the
+customer returns to and the gateway's webhook both report the payment; `settleNumberFee`
+counts it once and flags a second, different payment for a refund.
+
+### Setup wizard
+`Workspace.onboardedAt` is null until the wizard (`/dashboard/setup`) is finished or its
+optional steps are skipped; until then the dashboard redirects there. The current step is
+worked out from the profile, the request and the KYC status, so it resumes after a reload,
+a payment redirect or on another device.
+
 ### Call lifecycle
 ```
 Outbound: dialer/test call ─▶ Call row (QUEUED) ─▶ carrier REST "place call"
@@ -619,6 +639,7 @@ fallback and the right effort setting, and every Claude response checks `stop_re
 | Forged carrier callbacks | HMAC-signed callback and media URLs. |
 | SSRF via customer URLs | Webhook, automation, Slack and Zapier URLs must be public https; private, loopback and link-local addresses are refused at save and at send. |
 | Tenant isolation | Every customer query is scoped by the resolved `workspaceId`; staff access is explicit and audited. |
+| KYC documents | Type checked by content, 8 MB cap, AES-256-GCM encrypted before storage, private folder or bucket prefix, sent as attachments with `no-store`. Readable by the workspace and super admins only (not other staff); every view and decision by staff is audited. Deleted with the account. |
 | Uploads | Image-only, size-capped, decoded and re-encoded by sharp (no original bytes are served), stored under server-generated keys. |
 | Transport & headers | HSTS, TLS 1.2+, `X-Content-Type-Options`, `X-Frame-Options`, strict referrer and permissions policies. |
 | Accountability | `AuditLog` for auth, billing, staff actions inside workspaces, CMS and settings changes. |

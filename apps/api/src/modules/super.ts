@@ -35,12 +35,15 @@ import {
 } from '../services/email-settings';
 import { sendMailStrict } from '../lib/mailer';
 import { ensureInternalWorkspace } from '../services/internal-workspace';
+import { superNumbersRouter } from './admin/numbers';
 
 /**
  * Super admin only: revenue insights, plans and pricing, staff, security, AI
- * providers, payment gateways, audit.
+ * providers, payment gateways, audit, KYC review and number requests.
  */
 export const superRouter = Router();
+
+superRouter.use('/', superNumbersRouter); // /number-requests, /carriers, /kyc
 
 const DAY = 24 * 60 * 60 * 1000;
 

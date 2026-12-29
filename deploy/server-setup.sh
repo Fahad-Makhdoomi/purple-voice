@@ -34,8 +34,9 @@ ufw --force enable
 
 echo "==> App user and directories"
 id -u "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home --shell /bin/bash "$APP_USER"
-mkdir -p "$APP_DIR/storage/uploads" /etc/purple-voice /var/backups/purple-voice /var/www/certbot
+mkdir -p "$APP_DIR/storage/uploads" "$APP_DIR/storage/kyc" /etc/purple-voice /var/backups/purple-voice /var/www/certbot
 chown -R "$APP_USER:$APP_USER" "$APP_DIR" /var/backups/purple-voice
+chmod 700 "$APP_DIR/storage/kyc"
 chmod 750 /etc/purple-voice
 
 echo "==> PostgreSQL"
@@ -64,6 +65,7 @@ APP_ENCRYPTION_KEY=$(openssl rand -base64 32)
 URL_SIGNING_SECRET=$(openssl rand -base64 48)
 STORAGE_DRIVER=local
 STORAGE_LOCAL_PATH=$APP_DIR/storage/uploads
+KYC_LOCAL_PATH=$APP_DIR/storage/kyc
 STORAGE_PUBLIC_URL=https://$DOMAIN/uploads
 MAIL_FROM="Purple Voice <no-reply@$DOMAIN>"
 LOG_LEVEL=info

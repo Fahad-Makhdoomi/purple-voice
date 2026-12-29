@@ -88,7 +88,7 @@ const FAQS = [
   [
     'Getting started',
     'Do I need my own phone number?',
-    'Yes. Connect your phone provider and pick a number you already rent there. Number rental is billed by your provider and is not part of a Purple Voice plan.',
+    'No. Request one from your dashboard: verify your identity, pay a one-time $50 setup fee, and our team assigns a number to your account. If you already rent numbers from a phone provider, you can connect that account instead at no extra charge.',
   ],
   [
     'Getting started',

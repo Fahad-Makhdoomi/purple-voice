@@ -86,6 +86,15 @@ export interface StripeCheckoutSession {
   subscription: string | null;
   client_reference_id: string | null;
   metadata?: Record<string, string>;
+  /** open | complete | expired */
+  status?: string;
+  /** paid | unpaid | no_payment_required */
+  payment_status?: string;
+  /** One-time payments only. */
+  payment_intent?: string | null;
+  amount_total?: number | null;
+  currency?: string | null;
+  created?: number;
 }
 
 export interface StripeEvent {
@@ -114,6 +123,52 @@ export async function createCheckoutSession(input: {
     metadata: { workspaceId: input.workspaceId },
     subscription_data: { metadata: { workspaceId: input.workspaceId } },
   });
+}
+
+/** A single payment, not a subscription (the phone number fee). */
+export async function createPaymentSession(input: {
+  workspaceId: string;
+  amountCents: number;
+  productName: string;
+  customerId?: string | null;
+  email: string;
+  metadata: Record<string, string>;
+  successUrl: string;
+  cancelUrl: string;
+}) {
+  const metadata = { ...input.metadata, workspaceId: input.workspaceId };
+  return stripe<StripeCheckoutSession>('POST', '/checkout/sessions', {
+    mode: 'payment',
+    client_reference_id: input.workspaceId,
+    customer: input.customerId ?? undefined,
+    customer_email: input.customerId ? undefined : input.email,
+    line_items: [
+      {
+        quantity: 1,
+        price_data: {
+          currency: 'usd',
+          unit_amount: input.amountCents,
+          product_data: { name: input.productName },
+        },
+      },
+    ],
+    success_url: input.successUrl,
+    cancel_url: input.cancelUrl,
+    metadata,
+    payment_intent_data: { metadata, description: input.productName },
+  });
+}
+
+export async function retrieveCheckoutSession(id: string) {
+  return stripe<StripeCheckoutSession>('GET', `/checkout/sessions/${encodeURIComponent(id)}`);
+}
+
+/** Closes an open checkout page so it can't be paid any more. */
+export async function expireCheckoutSession(id: string) {
+  return stripe<StripeCheckoutSession>(
+    'POST',
+    `/checkout/sessions/${encodeURIComponent(id)}/expire`,
+  );
 }
 
 export async function createPortalSession(customerId: string, returnUrl: string) {

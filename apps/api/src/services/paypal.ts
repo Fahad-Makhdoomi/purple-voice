@@ -72,6 +72,27 @@ export interface PaypalSale {
   create_time?: string;
 }
 
+export interface PaypalCapture {
+  id: string;
+  /** COMPLETED | PENDING | DECLINED | REFUNDED … */
+  status: string;
+  amount: { value: string; currency_code: string };
+  custom_id?: string;
+  create_time?: string;
+}
+
+/** A one-time payment. */
+export interface PaypalOrder {
+  id: string;
+  /** CREATED | PAYER_ACTION_REQUIRED | APPROVED | COMPLETED | VOIDED */
+  status: string;
+  purchase_units?: Array<{
+    custom_id?: string;
+    payments?: { captures?: PaypalCapture[] };
+  }>;
+  links?: Array<{ href: string; rel: string }>;
+}
+
 export interface PaypalEvent {
   id: string;
   event_type: string;
@@ -128,6 +149,65 @@ export async function fetchPaypalSubscription(id: string) {
 /** PayPal has no "at period end": billing stops now; we keep access until the paid period ends. */
 export async function cancelPaypalSubscription(id: string, reason: string) {
   await paypal('POST', `/v1/billing/subscriptions/${encodeURIComponent(id)}/cancel`, { reason });
+}
+
+export async function createPaypalOrder(input: {
+  amountCents: number;
+  description: string;
+  customId: string;
+  returnUrl: string;
+  cancelUrl: string;
+}) {
+  const { data } = await paypal<PaypalOrder>('POST', '/v2/checkout/orders', {
+    intent: 'CAPTURE',
+    purchase_units: [
+      {
+        custom_id: input.customId,
+        description: input.description,
+        amount: { currency_code: 'USD', value: (input.amountCents / 100).toFixed(2) },
+      },
+    ],
+    payment_source: {
+      paypal: {
+        experience_context: {
+          brand_name: 'Purple Voice',
+          user_action: 'PAY_NOW',
+          shipping_preference: 'NO_SHIPPING',
+          return_url: input.returnUrl,
+          cancel_url: input.cancelUrl,
+        },
+      },
+    },
+  });
+  const approve = data.links?.find((l) => l.rel === 'payer-action' || l.rel === 'approve')?.href;
+  if (!approve) throw new HttpError(502, 'PayPal did not return an approval link', 'paypal_error');
+  return { order: data, approveUrl: approve };
+}
+
+export async function fetchPaypalOrder(id: string) {
+  const { data } = await paypal<PaypalOrder>(
+    'GET',
+    `/v2/checkout/orders/${encodeURIComponent(id)}`,
+  );
+  return data;
+}
+
+/** Takes the money for an approved order. */
+export async function capturePaypalOrder(id: string) {
+  const { data } = await paypal<PaypalOrder>(
+    'POST',
+    `/v2/checkout/orders/${encodeURIComponent(id)}/capture`,
+    {},
+  );
+  return data;
+}
+
+export function completedPaypalCapture(order: PaypalOrder): PaypalCapture | null {
+  return (
+    order.purchase_units
+      ?.flatMap((u) => u.payments?.captures ?? [])
+      .find((c) => c.status === 'COMPLETED') ?? null
+  );
 }
 
 /** Asks PayPal whether a webhook delivery is genuine (PayPal's recommended check). */

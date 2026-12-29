@@ -350,8 +350,8 @@ shows each gateway's webhook URL and the events to send to it.
 1. Create two **monthly recurring prices**: Basic $19 and Pro $299; paste their ids
    in Plans & pricing.
 2. Developers → Webhooks: add `https://<your domain>/api/billing/webhook` for
-   `checkout.session.completed`, `customer.subscription.created/updated/deleted`,
-   `invoice.paid`.
+   `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+   `customer.subscription.created/updated/deleted`, `invoice.paid`.
 3. In Payment gateways, enter the secret key (`sk_live_…`) and the webhook's signing
    secret (`whsec_…`). (`STRIPE_*` in api.env still works; a key saved here wins.)
 4. Enable the **Customer portal** (Settings → Billing → Customer portal) so subscribers
@@ -362,7 +362,8 @@ shows each gateway's webhook URL and the events to send to it.
 2. Subscriptions → Plans: create a monthly plan per self-serve plan, priced in INR;
    paste each `plan_…` id in Plans & pricing.
 3. Settings → Webhooks: add `https://<your domain>/api/billing/webhook/razorpay`, choose
-   a secret, and tick the `subscription.*` events listed on the Payment gateways page.
+   a secret, and tick `order.paid` and the `subscription.*` events listed on the Payment
+   gateways page.
 4. In Payment gateways, enter the key id (`rzp_live_…`), key secret and that webhook
    secret.
 Subscribers pay on Razorpay's page in a new tab; the billing page activates the plan
@@ -374,8 +375,16 @@ the moment Razorpay confirms (it also checks every few seconds).
 2. Create a product and a monthly **billing plan** per self-serve plan (Subscriptions,
    in USD); paste each `P-…` id in Plans & pricing.
 3. In the app, add a webhook `https://<your domain>/api/billing/webhook/paypal` with the
-   `BILLING.SUBSCRIPTION.*` and `PAYMENT.SALE.COMPLETED` events; copy its **webhook id**.
+   `BILLING.SUBSCRIPTION.*`, `PAYMENT.SALE.COMPLETED`, `CHECKOUT.ORDER.APPROVED` and
+   `PAYMENT.CAPTURE.COMPLETED` events; copy its **webhook id**.
 4. In Payment gateways, pick Live, and enter the client id, secret and webhook id.
+
+**Phone number fee.** Customers who request a phone number pay a one-time $50 through any
+gateway that is switched on (Razorpay charges it in rupees at the day's rate). It needs no
+price or plan id, only the events above. Webhooks added before this feature need the new
+events ticked: `checkout.session.async_payment_succeeded` (Stripe), `order.paid`
+(Razorpay), `CHECKOUT.ORDER.APPROVED` and `PAYMENT.CAPTURE.COMPLETED` (PayPal). Refunds are
+made at the gateway, then marked on the request.
 
 **How switching works.** Changing plan on Stripe is done in place (prorated). On
 Razorpay and PayPal, and when moving between gateways, the subscriber starts a new
@@ -436,6 +445,18 @@ The panel shows, for every key the chosen engine needs, where it comes from
 (subscriber's own, platform, server environment) or **Missing**. Until nothing is
 missing, that subscriber's agents can't go live and their dashboard says the team is
 finishing the AI voice setup.
+
+### Phone numbers you issue to customers
+1. Super admin → **Our workspace** → Phone numbers: connect the carrier account (Twilio,
+   Plivo, …) you buy numbers on. Its rental and call charges are on your carrier bill.
+2. A customer's request opens a support ticket and shows under Super admin → **Number
+   requests**. Review their documents under **KYC review**; once those are approved and
+   the fee is paid, pick a number from the carrier account and assign it.
+
+KYC documents are encrypted with `APP_ENCRYPTION_KEY` and stored in `KYC_LOCAL_PATH`
+(default `storage/kyc`, never served by nginx) or under `kyc/` in the S3 bucket. Only the
+customer and super admins can open them. Without the key they can't be read back.
+**Keep the S3 bucket's `kyc/` prefix private** if the bucket has a public URL.
 
 ### Google: "Continue with Google" sign-in and Google Calendar
 One OAuth client serves both. Below, `<site>` is your `APP_URL` exactly (for example
@@ -499,6 +520,7 @@ blocked from private networks.
 - [ ] `APP_ENCRYPTION_KEY` backed up off the server
 - [ ] Super admin can sign in; seed password removed from the env file
 - [ ] Each payment gateway you offer: a test-mode/sandbox checkout → webhook marks the plan active → cancel works; then switch to live keys
+- [ ] Phone number request: sign up, send test documents, pay the fee in test mode, approve and assign a number
 - [ ] SMTP: forgot-password email arrives
 - [ ] Twilio test number: connect, test-call an agent, check transcript, summary and billed minutes
 - [ ] Plivo (if offered): same
@@ -515,7 +537,8 @@ blocked from private networks.
 ## 6. Backups and restore
 
 Nightly at 03:15 (`/etc/cron.d/purple-voice-backup`, running `deploy/backup.sh`): a
-`pg_dump` custom-format dump and a tarball of the uploads directory, kept 14 days in
+`pg_dump` custom-format dump and tarballs of the uploads and (still encrypted) KYC
+documents, kept 14 days in
 `~/backups/purple-voice` (CloudPanel) or `/var/backups/purple-voice` (bare Ubuntu).
 **Copy them off the server** too (e.g. `rclone` to R2/S3/B2 in the same cron).
 
@@ -525,6 +548,7 @@ pm2 stop all
 set -a; . ~/.purple-voice/api.env; set +a     # bare Ubuntu: /etc/purple-voice/api.env
 pg_restore --clean --if-exists --no-owner -d "${DATABASE_URL%%\?*}" <backups>/db_<stamp>.dump
 tar -xzf <backups>/uploads_<stamp>.tar.gz -C "$(dirname "$STORAGE_LOCAL_PATH")"
+tar -xzf <backups>/kyc_<stamp>.tar.gz -C "$(dirname "$STORAGE_LOCAL_PATH")"   # needs the same APP_ENCRYPTION_KEY
 pm2 start all
 ```
 

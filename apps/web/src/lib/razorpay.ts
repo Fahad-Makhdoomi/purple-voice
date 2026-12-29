@@ -7,7 +7,9 @@ const SRC = 'https://checkout.razorpay.com/v1/checkout.js';
 
 interface RazorpayOptions {
   key: string;
-  subscription_id: string;
+  /** A plan (subscription) or a one-time payment (order). */
+  subscription_id?: string;
+  order_id?: string;
   name: string;
   description: string;
   prefill?: { name?: string; email?: string };
@@ -15,7 +17,8 @@ interface RazorpayOptions {
   modal?: { ondismiss?: () => void; confirm_close?: boolean };
   handler?: (response: {
     razorpay_payment_id: string;
-    razorpay_subscription_id: string;
+    razorpay_subscription_id?: string;
+    razorpay_order_id?: string;
     razorpay_signature: string;
   }) => void;
 }
@@ -51,7 +54,9 @@ export function loadRazorpay(): Promise<void> {
 
 export interface RazorpayCheckout {
   keyId: string;
-  subscriptionId: string;
+  /** One of the two: a plan, or a one-time payment. */
+  subscriptionId?: string;
+  orderId?: string;
   name: string;
   email: string;
   description: string;
@@ -67,7 +72,7 @@ export async function openRazorpay(
   let paid = false;
   const rzp = new window.Razorpay({
     key: c.keyId,
-    subscription_id: c.subscriptionId,
+    ...(c.orderId ? { order_id: c.orderId } : { subscription_id: c.subscriptionId }),
     name: 'Purple Voice',
     description: c.description,
     prefill: { name: c.name, email: c.email },

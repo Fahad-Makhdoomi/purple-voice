@@ -17,8 +17,8 @@ import { applySubscriptionChange } from '../services/subscriptions';
 import { ensureRazorpayPlan, inrPrices } from '../services/razorpay-plans';
 import { getEntitlements, getUsage } from '../services/entitlements';
 import {
-  anyGatewayEnabled,
   checkoutOptions,
+  devBillingBypass,
   gatewayConfig,
   gatewayPlanId,
   planCodeForGatewayId,
@@ -29,6 +29,12 @@ import {
   syncGatewaySubscription,
   workspaceForGatewaySubscription,
 } from '../services/billing-sync';
+import {
+  capturePaypalNumberFee,
+  settlePaypalNumberFee,
+  settleRazorpayNumberFee,
+  settleStripeNumberFee,
+} from '../services/number-fee';
 import {
   createCheckoutSession,
   createPortalSession,
@@ -58,6 +64,8 @@ import {
   fetchPaypalSubscription,
   paypalPeriod,
   verifyPaypalWebhook,
+  type PaypalCapture,
+  type PaypalOrder,
   type PaypalSale,
   type PaypalSubscription,
 } from '../services/paypal';
@@ -162,8 +170,10 @@ billingRouter.post('/webhook', rawJson, async (req, res) => {
   const obj = event.data.object;
 
   switch (event.type) {
-    case 'checkout.session.completed': {
+    case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded': {
       const session = obj as StripeCheckoutSession;
+      if (await settleStripeNumberFee(session)) break;
       const workspaceId = session.client_reference_id ?? session.metadata?.workspaceId;
       if (workspaceId && session.subscription) {
         await syncStripeSubscription(workspaceId, await retrieveSubscription(session.subscription));
@@ -236,6 +246,10 @@ billingRouter.post('/webhook/razorpay', rawJson, async (req, res) => {
       }
     }
   }
+  const order = event.payload.order?.entity;
+  const orderPayment = event.payload.payment?.entity;
+  if (event.event === 'order.paid' && order && orderPayment)
+    await settleRazorpayNumberFee(order, orderPayment);
   res.json({ received: true });
 });
 
@@ -276,6 +290,10 @@ billingRouter.post('/webhook/paypal', rawJson, async (req, res) => {
         }
       }
     }
+  } else if (event.event_type === 'CHECKOUT.ORDER.APPROVED') {
+    await capturePaypalNumberFee((event.resource as PaypalOrder).id);
+  } else if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
+    await settlePaypalNumberFee(event.resource as PaypalCapture);
   }
   res.json({ received: true });
 });
@@ -286,10 +304,6 @@ billingRouter.post('/webhook/paypal', rawJson, async (req, res) => {
 
 billingRouter.use(express.json({ limit: '100kb' }), authenticate, resolveWorkspace);
 
-async function devBypass(): Promise<boolean> {
-  return !env.isProd && env.BILLING_DEV_BYPASS && !(await anyGatewayEnabled());
-}
-
 billingRouter.get('/', async (req, res) => {
   const workspaceId = wsId(req);
   const [entitlements, subscription, plans, payments, options, bypass, ws] = await Promise.all([
@@ -298,7 +312,7 @@ billingRouter.get('/', async (req, res) => {
     prisma.plan.findMany({ where: { active: true }, orderBy: { sortOrder: 'asc' } }),
     prisma.payment.findMany({ where: { workspaceId }, orderBy: { createdAt: 'desc' }, take: 24 }),
     checkoutOptions(),
-    devBypass(),
+    devBillingBypass(),
     prisma.workspace.findUnique({
       where: { id: workspaceId },
       select: { gstin: true, billingName: true },
@@ -352,7 +366,7 @@ billingRouter.post('/checkout', async (req, res) => {
   const options = await checkoutOptions();
 
   if (!options.length) {
-    if (!(await devBypass()))
+    if (!(await devBillingBypass()))
       throw new HttpError(503, 'Billing is not configured yet', 'billing_unavailable');
     const now = new Date();
     const end = new Date(now);

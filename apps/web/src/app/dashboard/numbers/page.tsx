@@ -3,12 +3,20 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Phone, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { TELEPHONY_PROVIDER_LABELS, type TelephonyProvider } from '@pv/shared';
+import {
+  TELEPHONY_PROVIDER_LABELS,
+  type NumberRequestsResponse,
+  type TelephonyProvider,
+} from '@pv/shared';
 import { api } from '@/lib/api';
 import { useApi } from '@/lib/use-api';
 import { useWorkspace } from '@/lib/workspace';
 import { EmptyState, Loading, Modal, PageHeader, Section, useAction } from '@/components/ui';
 import { Field } from '@/components/forms/Field';
+import { NumberRequestForm } from '@/components/onboarding/NumberRequestForm';
+import type { OnboardingState } from '@/components/onboarding/ProfileForm';
+import { RequestTracker, requestSummary } from '@/components/onboarding/RequestTracker';
+import { useSession } from '@/lib/session';
 import { CARRIERS, CarrierBadge, carrierInfo, InboundSetup } from '@/components/dashboard/carriers';
 
 interface Account {
@@ -26,50 +34,79 @@ interface NumberRow {
   routingConfigured: boolean;
   routingError: string | null;
   inboundAgentId: string | null;
+  /** Issued by Purple Voice from a number request. */
+  managed: boolean;
   telephonyAccount: { provider: TelephonyProvider; label: string | null };
   inboundSetup: Array<{ label: string; url: string }> | null;
 }
 
 export default function NumbersPage() {
-  const { entitlements, usage, reload: reloadWs } = useWorkspace();
+  const { entitlements, usage, actingAsStaff, reload: reloadWs } = useWorkspace();
+  const { me, acting } = useSession();
   const accounts = useApi<{ accounts: Account[] }>('/app/telephony/accounts');
   const numbers = useApi<{ numbers: NumberRow[] }>('/app/telephony/numbers');
+  const requests = useApi<NumberRequestsResponse>('/app/number-requests');
   const agents = useApi<{ agents: Array<{ id: string; name: string }> }>('/app/agents');
   const [accountOpen, setAccountOpen] = useState(false);
   const [numberOpen, setNumberOpen] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const profile = useApi<OnboardingState>(requestOpen ? '/app/onboarding' : null);
   const { busy, run } = useAction();
 
   const refresh = async () => {
-    await Promise.all([accounts.reload(), numbers.reload(), reloadWs()]);
+    await Promise.all([accounts.reload(), numbers.reload(), requests.reload(), reloadWs()]);
   };
-  const limit = entitlements.limits.phoneNumbers;
-  const atLimit = limit !== null && usage.phoneNumbers >= limit;
 
-  if (!accounts.data || !numbers.data) return <Loading />;
+  // From the setup wizard's "I already have a carrier account".
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('connect')) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    setAccountOpen(true);
+  }, []);
+
+  const limit = entitlements.limits.phoneNumbers;
+  const open = requests.data?.requests.find((r) => r.status === 'OPEN') ?? null;
+  // A number we're about to issue holds its place on the plan.
+  const atLimit = limit !== null && usage.phoneNumbers + (open ? 1 : 0) >= limit;
+
+  if (!accounts.data || !numbers.data || !requests.data) return <Loading />;
+  // Declined and nothing newer: say why, once, above the numbers.
+  const latest = requests.data.requests[0];
+  const declined = latest?.status === 'DECLINED' ? latest : null;
+  // Our own workspace holds the numbers we issue; it doesn't request them.
+  const internal = !!acting?.internal;
+  const canRequest = !open && !atLimit && !internal;
 
   return (
     <>
       <PageHeader
         title="Phone numbers"
-        description="Connect your carrier account, then choose which numbers Purple Voice answers and calls from. Number rental stays on your carrier bill."
+        description="The numbers your agents answer and call from. Request one from us, or connect numbers from your own carrier account."
         actions={
           entitlements.active ? (
             <>
               <button className="btn btn-secondary" onClick={() => setAccountOpen(true)}>
                 Connect carrier
               </button>
-              {atLimit ? (
-                <Link href="/dashboard/billing?plan=PRO" className="btn btn-brand">
-                  Upgrade for more numbers
-                </Link>
-              ) : (
+              {!atLimit && accounts.data.accounts.length > 0 && (
                 <button
-                  className="btn btn-primary"
+                  className={internal ? 'btn btn-primary' : 'btn btn-secondary'}
                   onClick={() => setNumberOpen(true)}
-                  disabled={!accounts.data.accounts.length}
                 >
-                  <Plus size={16} aria-hidden="true" /> Add number
+                  <Plus size={16} aria-hidden="true" /> Add from carrier
                 </button>
+              )}
+              {canRequest ? (
+                <button className="btn btn-primary" onClick={() => setRequestOpen(true)}>
+                  Request a phone number
+                </button>
+              ) : (
+                atLimit &&
+                !open && (
+                  <Link href="/dashboard/billing?plan=PRO" className="btn btn-brand">
+                    Upgrade for more numbers
+                  </Link>
+                )
               )}
             </>
           ) : (
@@ -81,6 +118,21 @@ export default function NumbersPage() {
       />
 
       <div className="space-y-6">
+        {open && <RequestTracker request={open} info={requests.data} onChange={refresh} />}
+        {declined && (
+          <div className="card card-pad" role="status">
+            <p className="font-semibold">We couldn&apos;t issue your number</p>
+            <p className="mt-1 text-sm text-muted">{requestSummary(declined)}</p>
+            <p className="mt-3 whitespace-pre-wrap text-sm">{declined.declineReason}</p>
+            {declined.feeStatus !== 'UNPAID' && (
+              <p className="mt-3 text-sm font-medium">
+                {declined.feeStatus === 'REFUNDED'
+                  ? 'Your setup fee has been refunded.'
+                  : 'We are refunding your setup fee.'}
+              </p>
+            )}
+          </div>
+        )}
         <Section
           title="Numbers"
           description={
@@ -92,9 +144,17 @@ export default function NumbersPage() {
               icon={Phone}
               title="No numbers yet"
               body={
-                accounts.data.accounts.length
-                  ? 'Add a number from your carrier account.'
-                  : 'Connect a carrier account first: Twilio, Plivo, Exotel, SignalWire, Telnyx, Vonage or Bandwidth.'
+                open
+                  ? 'Your new number will show here as soon as it is assigned.'
+                  : 'Request a number and our team will assign one to your account.'
+              }
+              action={
+                entitlements.active &&
+                canRequest && (
+                  <button className="btn btn-primary" onClick={() => setRequestOpen(true)}>
+                    Request a phone number
+                  </button>
+                )
               }
             />
           ) : (
@@ -119,7 +179,9 @@ export default function NumbersPage() {
                         {n.friendlyName && <p className="text-xs text-muted">{n.friendlyName}</p>}
                       </td>
                       <td className="text-ink-soft">
-                        {TELEPHONY_PROVIDER_LABELS[n.telephonyAccount.provider]}
+                        {n.managed
+                          ? `Purple Voice${actingAsStaff ? ` (${TELEPHONY_PROVIDER_LABELS[n.telephonyAccount.provider]})` : ''}`
+                          : TELEPHONY_PROVIDER_LABELS[n.telephonyAccount.provider]}
                       </td>
                       <td>
                         <label className="sr-only" htmlFor={`agent-${n.id}`}>
@@ -190,25 +252,29 @@ export default function NumbersPage() {
                         >
                           <RefreshCw size={16} />
                         </button>
-                        <button
-                          className="btn btn-ghost btn-icon text-danger"
-                          aria-label={`Remove ${n.e164}`}
-                          disabled={busy}
-                          onClick={() =>
-                            run(async () => {
-                              if (
-                                !window.confirm(
-                                  `Disconnect ${n.e164} from Purple Voice? It stays on your carrier account.`,
+                        {(!n.managed || me?.user.role === 'SUPER_ADMIN') && (
+                          <button
+                            className="btn btn-ghost btn-icon text-danger"
+                            aria-label={`Remove ${n.e164}`}
+                            disabled={busy}
+                            onClick={() =>
+                              run(async () => {
+                                if (
+                                  !window.confirm(
+                                    n.managed
+                                      ? `Take ${n.e164} back from this customer? Calls to it will stop.`
+                                      : `Disconnect ${n.e164} from Purple Voice? It stays on your carrier account.`,
+                                  )
                                 )
-                              )
-                                return;
-                              await api(`/app/telephony/numbers/${n.id}`, { method: 'DELETE' });
-                              await refresh();
-                            }, 'Number disconnected')
-                          }
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                                  return;
+                                await api(`/app/telephony/numbers/${n.id}`, { method: 'DELETE' });
+                                await refresh();
+                              }, 'Number disconnected')
+                            }
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -219,8 +285,8 @@ export default function NumbersPage() {
         </Section>
 
         <Section
-          title="Carrier accounts"
-          description="Credentials are encrypted and only used to route and place your calls."
+          title="Your own carrier accounts"
+          description="Optional. Use numbers you already rent from Twilio, Plivo, Exotel, SignalWire, Telnyx, Vonage or Bandwidth, with no setup fee. Credentials are encrypted and only used to route and place your calls."
         >
           {accounts.data.accounts.length === 0 ? (
             <p className="text-sm text-muted">No carrier connected yet.</p>
@@ -273,6 +339,25 @@ export default function NumbersPage() {
         </Section>
       </div>
 
+      <Modal
+        open={requestOpen}
+        onClose={() => setRequestOpen(false)}
+        title="Request a phone number"
+        size="lg"
+      >
+        {profile.data || profile.error ? (
+          <NumberRequestForm
+            feeCents={requests.data.feeCents}
+            defaultCountry={profile.data?.profile.country}
+            onRequested={async () => {
+              setRequestOpen(false);
+              await refresh();
+            }}
+          />
+        ) : (
+          <Loading />
+        )}
+      </Modal>
       <ConnectCarrierModal
         open={accountOpen}
         onClose={() => setAccountOpen(false)}

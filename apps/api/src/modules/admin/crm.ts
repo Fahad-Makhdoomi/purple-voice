@@ -159,6 +159,7 @@ crmRouter.get('/tickets/:id', async (req, res) => {
     include: {
       workspace: { select: { id: true, name: true } },
       assignee: { select: { id: true, name: true } },
+      numberRequest: { select: { id: true, status: true } },
       messages: {
         orderBy: { createdAt: 'asc' },
         include: { author: { select: { name: true, email: true } } },

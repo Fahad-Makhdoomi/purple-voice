@@ -351,8 +351,8 @@ export default function DialerPage() {
           {eligible.length === 0 ? (
             <EmptyState
               icon={Phone}
-              title="Connect a phone number"
-              body="Calls from the browser go out through a number on your connected carrier account (Twilio, Plivo, SignalWire, Telnyx, Exotel, Vonage or Bandwidth)."
+              title="Get a phone number"
+              body="Calls from the browser go out through one of your phone numbers. Request one from us, or connect your own carrier account."
               action={
                 <Link href="/dashboard/numbers" className="btn btn-primary">
                   Phone numbers

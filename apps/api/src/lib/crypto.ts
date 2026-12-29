@@ -37,6 +37,21 @@ export function decrypt(payload: string): string {
   );
 }
 
+/** Files at rest (KYC documents). Layout: iv (12) | tag (16) | ciphertext. */
+export function encryptBuffer(plain: Buffer): Buffer {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return Buffer.concat([iv, cipher.getAuthTag(), ct]);
+}
+
+export function decryptBuffer(sealed: Buffer): Buffer {
+  if (sealed.length < 28) throw new Error('Unrecognised ciphertext format');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', KEY, sealed.subarray(0, 12));
+  decipher.setAuthTag(sealed.subarray(12, 28));
+  return Buffer.concat([decipher.update(sealed.subarray(28)), decipher.final()]);
+}
+
 export function encryptJson(value: unknown): string {
   return encrypt(JSON.stringify(value));
 }

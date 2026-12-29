@@ -226,7 +226,7 @@ async function stepContent(
           bullets: [
             'Create an agent: give it a name, a voice and what your business does.',
             'Teach it: add your FAQs, prices and opening hours.',
-            'Connect a phone number, or try it right in your browser.',
+            'Request a phone number, or try it right in your browser.',
             'Watch calls come in with summaries, recordings and booked appointments.',
           ],
           cta: { label: 'Open my dashboard', url: link('/dashboard', 'welcome') },

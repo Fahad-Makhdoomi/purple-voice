@@ -259,7 +259,7 @@ function BillingInner() {
     <>
       <PageHeader
         title="Billing"
-        description="Your plan, usage this period and invoices. Phone numbers and AI usage are billed by those providers."
+        description="Your plan, usage this period and invoices. Numbers on your own carrier account and AI usage are billed by those providers."
         actions={
           subscription?.hasStripeCustomer && (
             <button

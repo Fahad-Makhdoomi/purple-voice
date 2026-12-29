@@ -32,8 +32,9 @@ export function TicketThread({
               )}
             >
               <p className={cn('text-xs font-semibold', mine ? 'text-white/60' : 'text-muted')}>
-                {m.author?.name ?? 'Unknown'}
-                {m.fromStaff ? ' · Purple Voice' : ''} · {formatDateTime(m.createdAt)}
+                {/* Updates we post ourselves (a number request moving on) have no author. */}
+                {m.author?.name ?? (m.fromStaff ? 'Purple Voice' : 'Unknown')}
+                {m.fromStaff && m.author ? ' · Purple Voice' : ''} · {formatDateTime(m.createdAt)}
               </p>
               <p className="mt-1.5 whitespace-pre-wrap text-sm leading-relaxed">{m.body}</p>
             </div>

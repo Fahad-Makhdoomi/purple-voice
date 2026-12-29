@@ -95,6 +95,8 @@ const schema = z.object({
   STORAGE_LOCAL_PATH: z.string().default('../../storage/uploads'),
   /** Call recordings on local disk: private, never under the public uploads directory. */
   RECORDINGS_LOCAL_PATH: z.string().default('../../storage/recordings'),
+  /** KYC documents on local disk: encrypted and private, never under the public uploads directory. */
+  KYC_LOCAL_PATH: z.string().default('../../storage/kyc'),
   /** Public URL prefix for stored files, e.g. https://voice.purplerocket.co/uploads */
   STORAGE_PUBLIC_URL: optionalString,
   S3_BUCKET: optionalString,
